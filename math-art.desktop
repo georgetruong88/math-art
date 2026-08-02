@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Math Art Generator
+Comment=Turn equations into generative art - curves, attractors, and fractals
+Exec=python3 /home/kali/Projects/math-art/main.py
+Path=/home/kali/Projects/math-art
+Icon=/home/kali/Projects/math-art/icon.png
+Terminal=false
+Categories=Graphics;Art;Education;
