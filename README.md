@@ -7,8 +7,9 @@ canned asset.
 
 ![screenshot](screenshot.png)
 
-Three engines, each with a few curated presets plus a free-form **Custom**
-slot where you type your own formula:
+Four engines. The first three each have a few curated presets plus a
+free-form **Custom** slot where you type your own formula; the fourth turns
+any photo into one:
 
 - **Curves** — parametric x(t)/y(t) plots: Lissajous, Rose, Spirograph,
   Superformula, or your own `x(t) =` / `y(t) =`.
@@ -16,6 +17,14 @@ slot where you type your own formula:
   Clifford, Peter de Jong, Lorenz, or your own 2D map `x' =` / `y' =`.
 - **Fractals** — escape-time renders: Mandelbrot, Julia, or your own
   iteration formula `z =` in terms of `z` and `c`.
+- **Photo** — give it a path to any photo and it fits a truncated 2D cosine
+  (DCT) series to it: the whole image becomes a sum of a few hundred explicit
+  `coeff * cos(...) * cos(...)` terms, in the same spirit as Hamid Naderi
+  Yeganeh's hand-derived "identity function" art (e.g. his peacock, where
+  every pixel's RGB is one giant closed-form formula) — except this fits
+  *any* photo automatically instead of one hand-derived picture. Fewer terms
+  = abstract and painterly; more terms = photographic. `S`/`X` also write a
+  `.formula.txt` next to the image with the actual equation.
 
 Custom formulas are parsed with Python's `ast` module and checked against a
 whitelist of arithmetic, trig/log/exp functions, and your declared variables
@@ -25,7 +34,7 @@ before they're ever evaluated — no `eval` of arbitrary code.
 
 | Keys | Action |
 |---|---|
-| `1` `2` `3` | Switch engine: Curves / Attractors / Fractals |
+| `1` `2` `3` `4` | Switch engine: Curves / Attractors / Fractals / Photo |
 | `Tab` / `Shift+Tab` | Cycle preset (the last slot in each engine is always Custom) |
 | `,` / `.` | Select which parameter to edit |
 | `Left` / `Right` | Adjust the selected parameter (`Up`/`Down` = 10x step) |
@@ -48,6 +57,8 @@ before they're ever evaluated — no `eval` of arbitrary code.
   Example: `x' = sin(p1*y) + p3*cos(p1*x)`.
 - **Fractals**: use `z` (current value, starts at the pixel's coordinate)
   and `c` (a tunable complex constant). Example: `z = z**3 + c`.
+- **Photo**: press `E` and type a path to any image file on disk. Adjust the
+  `num_terms` slider afterward to trade abstraction for fidelity.
 
 Available functions: `sin cos tan asin acos atan atan2 sinh cosh tanh exp
 log log10 log2 sqrt abs sign floor ceil round min max hypot angle real imag
@@ -57,7 +68,7 @@ unit in fractal formulas).
 ## Run
 
 ```sh
-pip install pygame numpy
+pip install pygame numpy scipy pillow
 python3 main.py
 ```
 

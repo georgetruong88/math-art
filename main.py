@@ -20,6 +20,7 @@ import curves
 import fractals
 import gallery
 import palette
+import photo_formula
 import safe_eval
 from textinput import TextInput
 
@@ -33,8 +34,13 @@ HQ_SCALE = 1  # HQ fractal render matches canvas resolution (still much sharper 
               # the live preview, which is computed small and scaled up); a 2x
               # supersample was a multi-second stall on modest hardware for little gain.
 
-ENGINES = ["curve", "attractor", "fractal"]
-ENGINE_LABELS = {"curve": "Curves", "attractor": "Attractors", "fractal": "Fractals"}
+ENGINES = ["curve", "attractor", "fractal", "photo"]
+ENGINE_LABELS = {"curve": "Curves", "attractor": "Attractors", "fractal": "Fractals", "photo": "Photo"}
+
+PHOTO_LIVE_SIZE = (360, 260)
+PHOTO_DEFAULT_TERMS = 150.0
+PHOTO_PARAM_STEP = {"num_terms": 10.0}
+PHOTO_PARAM_RANGE = {"num_terms": (5.0, float(photo_formula.MAX_TERMS))}
 
 CURVE_CUSTOM_DEFAULTS = {"x_expr": "cos(t) + 0.3*cos(5*t)", "y_expr": "sin(t) + 0.3*sin(5*t)"}
 ATTRACTOR_CUSTOM_DEFAULTS = {
@@ -47,12 +53,12 @@ ATTRACTOR_CUSTOM_RANGE = {"p1": (-3.0, 3.0), "p2": (-3.0, 3.0), "p3": (-3.0, 3.0
 FRACTAL_CUSTOM_DEFAULTS = {"z_expr": "z**2 + c"}
 
 HELP_TEXT = [
-    "1/2/3     switch engine (Curves/Attractors/Fractals)",
+    "1/2/3/4   switch engine (Curves/Attractors/Fractals/Photo)",
     "Tab/Shift+Tab   cycle preset (last = Custom)",
     ", / .     select parameter",
     "Left/Right    adjust param   (Up/Down = x10)",
     "R         randomize parameters",
-    "E         edit custom equation",
+    "E         edit custom equation / photo path",
     "  (editing) Enter apply, Esc cancel, Tab next field",
     "C         cycle color palette",
     "Space     toggle animation",
@@ -100,12 +106,14 @@ class App:
             "curve": EngineState(curves.PRESET_ORDER + ["custom"]),
             "attractor": EngineState(attractors.PRESET_ORDER + ["custom"]),
             "fractal": EngineState(fractals.PRESET_ORDER + ["custom"]),
+            "photo": EngineState(["fit"]),
         }
         self.custom_exprs = {
             "curve": dict(CURVE_CUSTOM_DEFAULTS),
             "attractor": dict(ATTRACTOR_CUSTOM_DEFAULTS),
             "fractal": dict(FRACTAL_CUSTOM_DEFAULTS),
         }
+        self.photo_state = {"path": None, "channels": None, "src_hw": None}
 
         self.palette_idx = 0
         self.anim_enabled = False
@@ -177,6 +185,10 @@ class App:
             params = state.param_cache.setdefault(name, dict(fractals.JULIA_DEFAULT))
             return params, fractals.PARAM_ORDER_JULIA, fractals.PARAM_STEP, fractals.PARAM_RANGE, None
 
+        if engine == "photo":
+            params = state.param_cache.setdefault("fit", {"num_terms": PHOTO_DEFAULT_TERMS})
+            return params, ["num_terms"], PHOTO_PARAM_STEP, PHOTO_PARAM_RANGE, None
+
         raise AssertionError(engine)
 
     def mark_dirty(self):
@@ -237,6 +249,13 @@ class App:
     def start_edit(self):
         engine = self.engine
         state = self.state
+        if engine == "photo":
+            box = TextInput("image path =", self.photo_state.get("path") or "", self.font)
+            self.edit_fields = [("path", box)]
+            self.edit_focus = 0
+            box.start()
+            self.editing = True
+            return
         if not state.is_custom:
             state.preset_idx = state.preset_list.index("custom")
             state.selected_param = 0
@@ -260,8 +279,32 @@ class App:
             return ("x", "y", "p1", "p2", "p3", "p4")
         return ("z", "c")
 
+    def load_photo(self, path, reset_terms=True):
+        """Fit `path` as a truncated cosine-series formula. Returns an error
+        string on failure, or None on success."""
+        try:
+            arr = photo_formula.load_image(path)
+            channels, src_hw = photo_formula.fit_terms(arr)
+        except Exception as exc:  # noqa: BLE001 - surfacing any load/decode error to the UI
+            return f"couldn't load image: {exc}"
+        self.photo_state = {"path": path, "channels": channels, "src_hw": src_hw}
+        if reset_terms:
+            self.states["photo"].param_cache["fit"] = {"num_terms": PHOTO_DEFAULT_TERMS}
+        return None
+
     def submit_edit(self):
         engine = self.engine
+        if engine == "photo":
+            path = self.edit_fields[0][1].text.strip()
+            err = self.load_photo(path)
+            self.edit_fields[0][1].error = err
+            if err:
+                return
+            self.editing = False
+            self.edit_fields[0][1].stop()
+            self.mark_dirty()
+            self.set_status(f"Fitted {os.path.basename(path)}")
+            return
         ok = True
         for key, box in self.edit_fields:
             err = safe_eval.check_expr(box.text, self._var_names_for(engine, key))
@@ -339,6 +382,14 @@ class App:
                 field = fractals.render_julia(w, h, params)
             return {"kind": "field", "field": field}
 
+        if engine == "photo":
+            if self.photo_state["channels"] is None:
+                return {"kind": "photo_empty"}
+            w, h = PHOTO_LIVE_SIZE
+            num_terms = int(params["num_terms"])
+            img = photo_formula.render(self.photo_state["channels"], self.photo_state["src_hw"], w, h, num_terms)
+            return {"kind": "photo", "img": img}
+
         raise AssertionError(engine)
 
     def structural_animation_applies(self):
@@ -358,6 +409,11 @@ class App:
             self._draw_points(surface, raw["x"], raw["y"], pal)
         elif raw["kind"] == "field":
             self._draw_field(surface, raw["field"], pal)
+        elif raw["kind"] == "photo":
+            self._draw_photo(surface, raw["img"])
+        elif raw["kind"] == "photo_empty":
+            msg = self.font.render("No image loaded -- press E and type a photo path", True, (150, 150, 170))
+            surface.blit(msg, (surface.get_width() // 2 - msg.get_width() // 2, surface.get_height() // 2))
         return surface
 
     def _fit_to_canvas(self, x, y, pad=0.08):
@@ -408,6 +464,13 @@ class App:
         img = pygame.transform.smoothscale(img, (w, h))
         surface.blit(img, (0, 0))
 
+    def _draw_photo(self, surface, img):
+        w, h = CANVAS_RECT.size
+        rgb = (np.clip(img, 0.0, 1.0) * 255).astype(np.uint8).transpose(1, 0, 2)  # (H,W,3) -> (W,H,3)
+        pg_img = pygame.surfarray.make_surface(rgb)
+        pg_img = pygame.transform.smoothscale(pg_img, (w, h))
+        surface.blit(pg_img, (0, 0))
+
     def render_high_quality(self):
         """Re-render the current piece at higher fidelity for saving/export."""
         engine = self.engine
@@ -439,6 +502,16 @@ class App:
             self._draw_points(surface, x, y, pal)
             return surface
 
+        if engine == "photo":
+            surface = pygame.Surface((w, h))
+            surface.fill((8, 8, 14))
+            if self.photo_state["channels"] is not None:
+                num_terms = int(params["num_terms"])
+                img = photo_formula.render(self.photo_state["channels"], self.photo_state["src_hw"],
+                                            w, h, num_terms)
+                self._draw_photo(surface, img)
+            return surface
+
         hw, hh = w * HQ_SCALE, h * HQ_SCALE
         hq_params = dict(params)
         hq_params["max_iter"] = min(params.get("max_iter", 120) * 1.5, 400)
@@ -465,6 +538,8 @@ class App:
         }
         if state.is_custom:
             meta["custom_exprs"] = dict(self.custom_exprs[engine])
+        if engine == "photo":
+            meta["photo_path"] = self.photo_state.get("path")
         return meta
 
     # ------------------------------------------------------------------- HUD
@@ -475,11 +550,16 @@ class App:
         params, order, _, _, _ = self.current_param_config()
         pal = palette.PALETTE_NAMES[self.palette_idx]
 
-        lines = [f"[{ENGINE_LABELS[self.engine]}]  preset: {name}   palette: {pal}"
-                 f"   {'ANIM' if self.anim_enabled else ''}"]
+        if self.engine == "photo":
+            path = self.photo_state.get("path")
+            header = f"[Photo]  {os.path.basename(path) if path else '(no image loaded -- press E)'}"
+        else:
+            header = f"[{ENGINE_LABELS[self.engine]}]  preset: {name}   palette: {pal}"
+        lines = [header + f"   {'ANIM' if self.anim_enabled else ''}"]
         for i, pname in enumerate(order):
             marker = ">" if i == self.state.selected_param else " "
-            lines.append(f" {marker} {pname} = {params[pname]:.4f}")
+            value = f"{int(params[pname])}" if pname == "num_terms" else f"{params[pname]:.4f}"
+            lines.append(f" {marker} {pname} = {value}")
         if not order:
             lines.append("  (no sliders in custom mode -- press E to edit the formula)")
 
@@ -539,6 +619,11 @@ class App:
         if meta.get("palette") in palette.PALETTE_NAMES:
             self.palette_idx = palette.PALETTE_NAMES.index(meta["palette"])
         self.mode = "app"
+        if engine == "photo" and meta.get("photo_path"):
+            err = self.load_photo(meta["photo_path"], reset_terms=False)
+            if err:
+                self.set_status(err, seconds=4)
+                return
         self.mark_dirty()
         self.set_status(f"Loaded {preset} from gallery")
 
@@ -609,6 +694,8 @@ class App:
             self.switch_engine(1)
         elif key == pygame.K_3:
             self.switch_engine(2)
+        elif key == pygame.K_4:
+            self.switch_engine(3)
         elif key == pygame.K_TAB:
             self.cycle_preset(-1 if mods & pygame.KMOD_SHIFT else 1)
         elif key == pygame.K_COMMA:
@@ -642,14 +729,24 @@ class App:
         elif key in (pygame.K_q, pygame.K_ESCAPE):
             self.running = False
 
+    def _write_photo_formula(self, png_path):
+        if self.engine != "photo" or self.photo_state["channels"] is None:
+            return
+        params, _, _, _, _ = self.current_param_config()
+        text = photo_formula.formula_text(self.photo_state["channels"], int(params["num_terms"]))
+        with open(os.path.splitext(png_path)[0] + ".formula.txt", "w") as f:
+            f.write(text)
+
     def save_current(self):
         hq = self.render_high_quality()
-        gallery.save_to_gallery(hq, self.current_metadata())
+        png_path, _ = gallery.save_to_gallery(hq, self.current_metadata())
+        self._write_photo_formula(png_path)
         self.set_status("Saved to gallery")
 
     def export_current(self):
         hq = self.render_high_quality()
         path = gallery.export_image(hq, prefix=f"{self.engine}-{self.state.preset_name}")
+        self._write_photo_formula(path)
         self.set_status(f"Exported {os.path.basename(path)}")
 
     def step(self, dt):
