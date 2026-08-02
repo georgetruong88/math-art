@@ -9,8 +9,13 @@ Attractors, Fractals) each offer a few curated presets plus a free-form
 import os
 import time
 
-os.environ.setdefault("XMODIFIERS", "@im=none")
-os.environ.setdefault("SDL_IME_SHOW_UI", "0")
+# Disable IME hooking for this process only, before SDL/X11 init - an active
+# ibus engine (e.g. Vietnamese Unikey/Telex) treats plain letters like
+# r/s/x/f/j/a/e/o/w as compose keys and can silently swallow their KEYDOWN
+# events before pygame ever sees them. setdefault() isn't enough here since
+# XMODIFIERS is already set session-wide; it must be overridden directly.
+os.environ["XMODIFIERS"] = "@im=none"
+os.environ["SDL_IME_SHOW_UI"] = "0"
 
 import numpy as np
 import pygame
