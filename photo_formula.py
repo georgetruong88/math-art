@@ -18,7 +18,7 @@ import numpy as np
 from PIL import Image
 from scipy.fft import dctn
 
-MAX_TERMS = 4000
+MAX_TERMS = 8000
 FIT_SIZE = 128  # working resolution for the fit; independent of render resolution.
 # Detail finer than this (e.g. small UI text in a screenshot) is destroyed by
 # the initial downsample before any DCT fitting even happens - a Nyquist

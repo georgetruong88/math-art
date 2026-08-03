@@ -25,18 +25,20 @@ free-form **Custom** slot where you type your own formula:
   every pixel's RGB is one giant closed-form formula) — except this fits
   *any* photo automatically instead of one hand-derived picture. Two fitting
   methods (`Tab` to switch): **DCT** (a truncated 2D cosine series — a sum of
-  `coeff * cos(...) * cos(...)` terms) and **Gates** (segments the photo into
-  regions and represents each as an explicit soft-ellipse indicator function,
-  closer to Yeganeh's own compositional style). Fewer terms/regions = abstract
-  and painterly; more = photographic. `S`/`X` also write a `.formula.txt`
-  next to the image with the actual equation.
+  `coeff * cos(...) * cos(...)` terms, up to 8000 of them) and **Gates**
+  (segments the photo into regions and represents each as an explicit
+  soft-ellipse indicator function, closer to Yeganeh's own compositional
+  style). Fewer terms/regions = abstract and painterly; more = photographic.
 
   Works best on **photos with smooth color regions** (faces, landscapes, the
   peacock demo) - both methods fit at a fixed working resolution before any
   term truncation happens, so fine detail like small UI text in a screenshot
   is destroyed by that initial downsample regardless of term count (a
   Nyquist-limit fact, not a quality slider). Don't expect readable text out
-  of a terminal screenshot.
+  of a terminal screenshot. Texture-heavy photos (smoke, fire, foliage) will
+  still look painterly/grainy even at max terms - that's the technique's
+  real character at a term budget far below "keep every coefficient," not a
+  bug; push `num_terms` toward the max for the closest fit.
 - **Identity** — the "engineer" side of the Photo engine's "reverse engineer":
   hand-crafted formulas built from gated shape primitives (`gates.py`),
   structured as an explicit nested sum over an index (Yeganeh's own peacock
@@ -63,7 +65,7 @@ before they're ever evaluated — no `eval` of arbitrary code.
 | `C` | Cycle color palette |
 | `Space` | Toggle animation (parameters drift, colors cycle) |
 | `S` | Save the current piece to the gallery (PNG + its equation/params) |
-| `X` | Export a PNG to `exports/` |
+| `X` | Export a PNG to `exports/` - for Photo/Identity, the actual formula is printed below the image itself, Yeganeh-style (both also write a `.formula.txt` alongside) |
 | `G` | Browse the gallery (`Enter` load, `Delete` remove, `Esc` back) |
 | `H` | Toggle the help overlay |
 | `Q` / `Esc` | Quit |

@@ -36,6 +36,9 @@ WINDOW_SIZE = (1000, 720)
 CANVAS_RECT = pygame.Rect(0, 0, 1000, 720)
 FPS = 60
 RECOMPUTE_INTERVAL = 0.18  # throttle for expensive attractor/fractal structural updates
+DIRTY_THROTTLE = 0.1  # max recompute rate for user-driven param changes (e.g. holding
+                       # Right on Photo's num_terms at a high value shouldn't recompute
+                       # on every single repeated keystroke - debounce to this cadence)
 FRACTAL_LIVE_SIZE = (420, 300)
 ATTRACTOR_LIVE_POINTS = attractors.DEFAULT_N_POINTS
 HQ_SCALE = 1  # HQ fractal render matches canvas resolution (still much sharper than
@@ -1042,24 +1045,89 @@ class App:
         return (self.engine == "curve" and self.state.is_custom
                 and bool(self.custom_exprs["curve"]["equations"]))
 
-    def _write_photo_formula(self, png_path):
+    def _formula_caption(self):
+        """(title, formula_text) for the current engine/preset's explicit
+        formula, or None if this engine doesn't produce one (curves/
+        attractors/fractals describe a formula the user typed, which
+        doesn't need restating - Photo and Identity generate one)."""
         name = self.state.preset_name
         if self.engine == "photo":
             data = self.photo_state.get(name)
             if data is None:
-                return
+                return None
             params, _, _, _, _ = self.current_param_config()
+            num_terms = int(params["num_terms"])
+            path = self.photo_state.get("path")
+            method_label = "DCT cosine series" if name == "dct" else "gated ellipse regions"
+            title = (f"{os.path.basename(path) if path else 'Photo'} - "
+                     f"reconstructed via {method_label} ({num_terms} terms) - Math Art Generator")
             if name == "gates":
-                text = photo_gates.formula_text(data["terms"], int(params["num_terms"]))
+                text = photo_gates.formula_text(data["terms"], num_terms)
             else:
-                text = photo_formula.formula_text(data["channels"], int(params["num_terms"]))
-        elif self.engine == "identity":
+                text = photo_formula.formula_text(data["channels"], num_terms)
+            return title, text
+        if self.engine == "identity":
             params, _, _, _, _ = self.current_param_config()
+            total = self._count_identity_terms(identity_art.build_terms(name, params))
+            title = f"{identity_art.PRESETS[name]['label']} ({total} functions) - Math Art Generator"
             text = identity_art.formula_text(name, params)
-        else:
+            return title, text
+        return None
+
+    def _write_photo_formula(self, png_path):
+        caption = self._formula_caption()
+        if caption is None:
             return
+        _, text = caption
         with open(os.path.splitext(png_path)[0] + ".formula.txt", "w") as f:
             f.write(text)
+
+    def _wrap_text(self, text, font, max_width):
+        lines = []
+        for paragraph in text.split("\n"):
+            if not paragraph:
+                lines.append("")
+                continue
+            words = paragraph.split(" ")
+            current = ""
+            for word in words:
+                trial = f"{current} {word}".strip()
+                if font.size(trial)[0] <= max_width or not current:
+                    current = trial
+                else:
+                    lines.append(current)
+                    current = word
+            lines.append(current)
+        return lines
+
+    def _compose_with_caption(self, artwork, title, formula_text):
+        """Like Yeganeh's own pieces: the artwork on top, with its title and
+        the actual generating formula printed below it in one image."""
+        pad = 20
+        title_font = pygame.font.SysFont("monospace", 18, bold=True)
+        body_font = pygame.font.SysFont("monospace", 13)
+        w = artwork.get_width()
+        wrapped_title = self._wrap_text(title, title_font, w - 2 * pad)
+        wrapped_body = self._wrap_text(formula_text, body_font, w - 2 * pad)
+        title_h = title_font.get_linesize()
+        body_h = body_font.get_linesize()
+        caption_h = pad * 2 + len(wrapped_title) * title_h + 10 + len(wrapped_body) * body_h
+
+        combined = pygame.Surface((w, artwork.get_height() + caption_h))
+        combined.fill((250, 250, 248))
+        combined.blit(artwork, (0, 0))
+
+        y = artwork.get_height() + pad
+        for line in wrapped_title:
+            surf = title_font.render(line, True, (15, 15, 15))
+            combined.blit(surf, (pad, y))
+            y += title_h
+        y += 10
+        for line in wrapped_body:
+            surf = body_font.render(line, True, (40, 40, 40))
+            combined.blit(surf, (pad, y))
+            y += body_h
+        return combined
 
     def _show_rendering_status(self):
         """High term/iteration counts can take several seconds to render at
@@ -1080,7 +1148,9 @@ class App:
     def export_current(self):
         self._show_rendering_status()
         hq = self.render_high_quality()
-        path = gallery.export_image(hq, prefix=f"{self.engine}-{self.state.preset_name}")
+        caption = self._formula_caption()
+        final = self._compose_with_caption(hq, *caption) if caption else hq
+        path = gallery.export_image(final, prefix=f"{self.engine}-{self.state.preset_name}")
         self._write_photo_formula(path)
         self.set_status(f"Exported {os.path.basename(path)}")
 
@@ -1091,10 +1161,13 @@ class App:
 
         need_redraw = False
         if self.dirty:
-            self.raw_cache = self.compute_raw()
-            self.last_structural_update = time.time()
-            self.dirty = False
-            need_redraw = True
+            now = time.time()
+            if now - self.last_structural_update >= DIRTY_THROTTLE:
+                self.raw_cache = self.compute_raw()
+                self.last_structural_update = now
+                self.dirty = False
+                need_redraw = True
+            # else: still dirty: debounced, will retry once the throttle window passes
         elif self.anim_enabled:
             if self.engine == "curve":
                 self.raw_cache = self.compute_raw()
