@@ -75,7 +75,7 @@ ATTRACTOR_CUSTOM_RANGE = {"p1": (-3.0, 3.0), "p2": (-3.0, 3.0), "p3": (-3.0, 3.0
 FRACTAL_CUSTOM_DEFAULTS = {"z_expr": "z**2 + c"}
 
 HELP_TEXT = [
-    "1/2/3/4/5 switch engine (Curves/Attractors/Fractals/Photo/Identity)",
+    "1/2/3/4/5 switch engine (Curve/Attr/Fractal/Photo/Identity)",
     "Tab/Shift+Tab   cycle preset (last = Custom)",
     ", / .     select parameter",
     "Left/Right    adjust param   (Up/Down = x10)",
@@ -782,10 +782,17 @@ class App:
 
     # ------------------------------------------------------------------- HUD
 
+    def _truncate_to_width(self, text, max_px):
+        if self.font.size(text)[0] <= max_px:
+            return text
+        while text and self.font.size(text + "...")[0] > max_px:
+            text = text[:-1]
+        return text + "..." if text else "..."
+
     def draw_hud(self):
         state = self.state
         name = state.preset_name
-        params, order, _, _, _ = self.current_param_config()
+        params, order, _, rng, _ = self.current_param_config()
         pal = palette.PALETTE_NAMES[self.palette_idx]
 
         is_curve_custom = self.engine == "curve" and name == "custom"
@@ -795,10 +802,11 @@ class App:
             img_label = os.path.basename(path) if path else "(no image loaded -- press E)"
             header = f"[Photo: {method}]  {img_label}   (Tab: switch method)"
         elif self.engine == "identity":
-            header = f"[Identity]  preset: {name}"
+            total_terms = len(identity_art.build_terms(name, params))
+            header = f"[Identity: {name}]  {total_terms} functions total"
         elif is_curve_custom:
             n = len(self.custom_exprs["curve"]["equations"])
-            header = f"[Curves: Custom]  {n} eqn(s)"
+            header = f"[Curves: Custom]  {n} total equation(s)"
         else:
             header = f"[{ENGINE_LABELS[self.engine]}]  preset: {name}   palette: {pal}"
         lines = [header + f"   {'ANIM' if self.anim_enabled else ''}"]
@@ -816,14 +824,25 @@ class App:
         else:
             for i, pname in enumerate(order):
                 marker = ">" if i == self.state.selected_param else " "
-                value = f"{int(params[pname])}" if pname == "num_terms" else f"{params[pname]:.4f}"
+                if pname == "num_terms":
+                    lo, hi = rng.get(pname, (0, 0))
+                    value = f"{int(params[pname])}  (max {int(hi)})"
+                else:
+                    value = f"{params[pname]:.4f}"
                 lines.append(f" {marker} {pname} = {value}")
             if not order:
                 lines.append("  (no sliders in custom mode -- press E to edit the formula)")
 
+        # HELP_TEXT is static, so its width is measured once here and used to
+        # cap the params/equation panel below it can't grow - no matter how
+        # long an equation or preset name gets - into the help panel's space.
+        help_w = max(520, 20 + max(self.font.size(line)[0] for line in HELP_TEXT))
+        max_panel_w = (WINDOW_SIZE[0] - help_w - 30) if self.show_help else (WINDOW_SIZE[0] - 20)
+
         text_indent = 22 if swatch_lines else 10
+        lines = [self._truncate_to_width(line, max_panel_w - text_indent - 2) for line in lines]
         panel_h = 22 + 18 * len(lines)
-        panel_w = max(360, text_indent + 2 + max(self.font.size(line)[0] for line in lines))
+        panel_w = max(360, min(max_panel_w, text_indent + 2 + max(self.font.size(line)[0] for line in lines)))
         panel = pygame.Surface((panel_w, panel_h), pygame.SRCALPHA)
         panel.fill((10, 10, 18, 190))
         for i, text in enumerate(lines):
@@ -835,7 +854,6 @@ class App:
         self.screen.blit(panel, (10, 10))
 
         if self.show_help:
-            help_w = max(520, 20 + max(self.font.size(line)[0] for line in HELP_TEXT))
             help_h = 20 + 18 * len(HELP_TEXT)
             help_panel = pygame.Surface((help_w, help_h), pygame.SRCALPHA)
             help_panel.fill((10, 10, 18, 190))
