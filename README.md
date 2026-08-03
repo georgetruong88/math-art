@@ -30,6 +30,13 @@ free-form **Custom** slot where you type your own formula:
   closer to Yeganeh's own compositional style). Fewer terms/regions = abstract
   and painterly; more = photographic. `S`/`X` also write a `.formula.txt`
   next to the image with the actual equation.
+
+  Works best on **photos with smooth color regions** (faces, landscapes, the
+  peacock demo) - both methods fit at a fixed working resolution before any
+  term truncation happens, so fine detail like small UI text in a screenshot
+  is destroyed by that initial downsample regardless of term count (a
+  Nyquist-limit fact, not a quality slider). Don't expect readable text out
+  of a terminal screenshot.
 - **Identity** — the "engineer" side of the Photo engine's "reverse engineer":
   hand-crafted formulas built from gated shape primitives (`gates.py`),
   structured as an explicit nested sum over an index (Yeganeh's own peacock

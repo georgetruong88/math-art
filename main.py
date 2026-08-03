@@ -1061,13 +1061,24 @@ class App:
         with open(os.path.splitext(png_path)[0] + ".formula.txt", "w") as f:
             f.write(text)
 
+    def _show_rendering_status(self):
+        """High term/iteration counts can take several seconds to render at
+        full resolution - flip an immediate status frame first so a save/
+        export doesn't look like the app just hung."""
+        self.screen.fill((8, 8, 14))
+        msg = self.font_bold.render("Rendering high-quality version...", True, (255, 220, 140))
+        self.screen.blit(msg, (WINDOW_SIZE[0] // 2 - msg.get_width() // 2, WINDOW_SIZE[1] // 2))
+        pygame.display.flip()
+
     def save_current(self):
+        self._show_rendering_status()
         hq = self.render_high_quality()
         png_path, _ = gallery.save_to_gallery(hq, self.current_metadata())
         self._write_photo_formula(png_path)
         self.set_status("Saved to gallery")
 
     def export_current(self):
+        self._show_rendering_status()
         hq = self.render_high_quality()
         path = gallery.export_image(hq, prefix=f"{self.engine}-{self.state.preset_name}")
         self._write_photo_formula(path)

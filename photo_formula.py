@@ -18,8 +18,13 @@ import numpy as np
 from PIL import Image
 from scipy.fft import dctn
 
-MAX_TERMS = 3000
-FIT_SIZE = 96  # working resolution for the fit; independent of render resolution
+MAX_TERMS = 4000
+FIT_SIZE = 128  # working resolution for the fit; independent of render resolution.
+# Detail finer than this (e.g. small UI text in a screenshot) is destroyed by
+# the initial downsample before any DCT fitting even happens - a Nyquist
+# limit, not something more kept terms can recover. This technique is suited
+# to photos with smooth color regions (faces, landscapes, the peacock demo),
+# not text-heavy screenshots or line art.
 
 
 def load_image(path, size=FIT_SIZE):
