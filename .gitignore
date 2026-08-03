@@ -9,6 +9,8 @@ coverage.svg
 
 gallery/*.png
 gallery/*.json
+gallery/*.formula.txt
 exports/*.png
+exports/*.formula.txt
 !gallery/.gitkeep
 !exports/.gitkeep
