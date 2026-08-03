@@ -585,7 +585,7 @@ class App:
             terms = identity_art.build_terms(name, params, T=T)
             w, h = IDENTITY_LIVE_SIZE
             xg, yg = np.meshgrid(np.linspace(0.0, 1.0, w), np.linspace(0.0, 1.0, h))
-            img = gates.render_blend(terms, xg, yg)
+            img = self._render_identity_terms(terms, xg, yg)
             return {"kind": "photo", "img": img}
 
         raise AssertionError(engine)
@@ -687,6 +687,19 @@ class App:
         img = pygame.transform.smoothscale(img, (w, h))
         surface.blit(img, (0, 0))
 
+    def _render_identity_terms(self, terms, xg, yg):
+        """identity_art.build_terms returns either a flat ellipse-term list
+        (sunflower/starburst) or a {"ellipse": [...], "leaf": [...]} dict
+        (peacock, which needs curved feather shapes) - dispatch accordingly."""
+        if isinstance(terms, dict):
+            return gates.render_mixed_blend(terms["ellipse"], terms["leaf"], xg, yg)
+        return gates.render_blend(terms, xg, yg)
+
+    def _count_identity_terms(self, terms):
+        if isinstance(terms, dict):
+            return len(terms["ellipse"]) + len(terms["leaf"])
+        return len(terms)
+
     def _draw_photo(self, surface, img):
         w, h = CANVAS_RECT.size
         rgb = (np.clip(img, 0.0, 1.0) * 255).astype(np.uint8).transpose(1, 0, 2)  # (H,W,3) -> (W,H,3)
@@ -746,7 +759,7 @@ class App:
             surface.fill((8, 8, 14))
             terms = identity_art.build_terms(name, params, T=self._effective_T())
             xg, yg = np.meshgrid(np.linspace(0.0, 1.0, w), np.linspace(0.0, 1.0, h))
-            img = gates.render_blend(terms, xg, yg)
+            img = self._render_identity_terms(terms, xg, yg)
             self._draw_photo(surface, img)
             return surface
 
@@ -802,7 +815,7 @@ class App:
             img_label = os.path.basename(path) if path else "(no image loaded -- press E)"
             header = f"[Photo: {method}]  {img_label}   (Tab: switch method)"
         elif self.engine == "identity":
-            total_terms = len(identity_art.build_terms(name, params))
+            total_terms = self._count_identity_terms(identity_art.build_terms(name, params))
             header = f"[Identity: {name}]  {total_terms} functions total"
         elif is_curve_custom:
             n = len(self.custom_exprs["curve"]["equations"])

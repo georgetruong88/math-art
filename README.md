@@ -31,11 +31,12 @@ free-form **Custom** slot where you type your own formula:
   and painterly; more = photographic. `S`/`X` also write a `.formula.txt`
   next to the image with the actual equation.
 - **Identity** — the "engineer" side of the Photo engine's "reverse engineer":
-  hand-crafted formulas built from the same gated-ellipse building blocks,
+  hand-crafted formulas built from gated shape primitives (`gates.py`),
   structured as an explicit nested sum over an index (Yeganeh's own peacock
   formula sums over a feather index and a ring index the same way). Presets:
-  Sunflower, Starburst, Eye Fan (a simplified peacock). Tunable petal/feather
-  count, size, and spread.
+  Sunflower, Starburst, Peacock (curved, tapered feathers with eye-spot rings
+  and a vase-shaped body, built from a `leaf_gate` primitive rather than
+  simple ellipses). Tunable petal/feather count, size, curve, and spread.
 
 Custom formulas are parsed with Python's `ast` module and checked against a
 whitelist of arithmetic, trig/log/exp functions, and your declared variables
