@@ -7,24 +7,35 @@ canned asset.
 
 ![screenshot](screenshot.png)
 
-Four engines. The first three each have a few curated presets plus a
-free-form **Custom** slot where you type your own formula; the fourth turns
-any photo into one:
+Five engines. The first three each have a few curated presets plus a
+free-form **Custom** slot where you type your own formula:
 
 - **Curves** — parametric x(t)/y(t) plots: Lissajous, Rose, Spirograph,
-  Superformula, or your own `x(t) =` / `y(t) =`.
+  Superformula, or your own `x(t) =` / `y(t) =`. Custom mode is Desmos-style:
+  type as many equations as you want and they all overlay on the same graph
+  simultaneously, each in its own color — add, select, hide, and delete them
+  independently (see Controls below).
 - **Attractors** — chaotic point-cloud maps rendered as density images:
   Clifford, Peter de Jong, Lorenz, or your own 2D map `x' =` / `y' =`.
 - **Fractals** — escape-time renders: Mandelbrot, Julia, or your own
   iteration formula `z =` in terms of `z` and `c`.
-- **Photo** — give it a path to any photo and it fits a truncated 2D cosine
-  (DCT) series to it: the whole image becomes a sum of a few hundred explicit
-  `coeff * cos(...) * cos(...)` terms, in the same spirit as Hamid Naderi
+- **Photo** — give it a path to any photo and it reverse-engineers an
+  explicit formula that reproduces it, in the same spirit as Hamid Naderi
   Yeganeh's hand-derived "identity function" art (e.g. his peacock, where
   every pixel's RGB is one giant closed-form formula) — except this fits
-  *any* photo automatically instead of one hand-derived picture. Fewer terms
-  = abstract and painterly; more terms = photographic. `S`/`X` also write a
-  `.formula.txt` next to the image with the actual equation.
+  *any* photo automatically instead of one hand-derived picture. Two fitting
+  methods (`Tab` to switch): **DCT** (a truncated 2D cosine series — a sum of
+  `coeff * cos(...) * cos(...)` terms) and **Gates** (segments the photo into
+  regions and represents each as an explicit soft-ellipse indicator function,
+  closer to Yeganeh's own compositional style). Fewer terms/regions = abstract
+  and painterly; more = photographic. `S`/`X` also write a `.formula.txt`
+  next to the image with the actual equation.
+- **Identity** — the "engineer" side of the Photo engine's "reverse engineer":
+  hand-crafted formulas built from the same gated-ellipse building blocks,
+  structured as an explicit nested sum over an index (Yeganeh's own peacock
+  formula sums over a feather index and a ring index the same way). Presets:
+  Sunflower, Starburst, Eye Fan (a simplified peacock). Tunable petal/feather
+  count, size, and spread.
 
 Custom formulas are parsed with Python's `ast` module and checked against a
 whitelist of arithmetic, trig/log/exp functions, and your declared variables
@@ -34,12 +45,12 @@ before they're ever evaluated — no `eval` of arbitrary code.
 
 | Keys | Action |
 |---|---|
-| `1` `2` `3` `4` | Switch engine: Curves / Attractors / Fractals / Photo |
-| `Tab` / `Shift+Tab` | Cycle preset (the last slot in each engine is always Custom) |
+| `1` `2` `3` `4` `5` | Switch engine: Curves / Attractors / Fractals / Photo / Identity |
+| `Tab` / `Shift+Tab` | Cycle preset (the last slot in each engine is always Custom); in Photo, switches DCT ↔ Gates |
 | `,` / `.` | Select which parameter to edit |
 | `Left` / `Right` | Adjust the selected parameter (`Up`/`Down` = 10x step) |
 | `R` | Randomize the current parameters |
-| `E` | Edit the custom equation for the current engine |
+| `E` | Edit the custom equation for the current engine / browse for a photo |
 | `Enter` / `Esc` / `Tab` | (while editing) apply / cancel / next field |
 | `C` | Cycle color palette |
 | `Space` | Toggle animation (parameters drift, colors cycle) |
@@ -49,6 +60,16 @@ before they're ever evaluated — no `eval` of arbitrary code.
 | `H` | Toggle the help overlay |
 | `Q` / `Esc` | Quit |
 
+**Curves → Custom only** (Desmos-style multi-equation overlay):
+
+| Keys | Action |
+|---|---|
+| `N` | Add a new equation to the overlay |
+| `Up` / `Down` | Select which equation in the list is active |
+| `V` | Toggle the selected equation's visibility (hide without deleting) |
+| `Delete` | Remove the selected equation |
+| `E` | Edit the selected equation in place |
+
 ## Writing your own equations
 
 - **Curves**: use `t` (parameter, 0 to 2π) and `T` (animation clock). Example:
@@ -57,8 +78,9 @@ before they're ever evaluated — no `eval` of arbitrary code.
   Example: `x' = sin(p1*y) + p3*cos(p1*x)`.
 - **Fractals**: use `z` (current value, starts at the pixel's coordinate)
   and `c` (a tunable complex constant). Example: `z = z**3 + c`.
-- **Photo**: press `E` and type a path to any image file on disk. Adjust the
-  `num_terms` slider afterward to trade abstraction for fidelity.
+- **Photo**: press `E` for a native file-picker (falls back to a typeable
+  path box if no display toolkit is available). Adjust `num_terms` afterward
+  to trade abstraction for fidelity.
 
 Available functions: `sin cos tan asin acos atan atan2 sinh cosh tanh exp
 log log10 log2 sqrt abs sign floor ceil round min max hypot angle real imag

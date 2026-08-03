@@ -24,8 +24,11 @@ import attractors
 import curves
 import fractals
 import gallery
+import gates
+import identity_art
 import palette
 import photo_formula
+import photo_gates
 import safe_eval
 from textinput import TextInput
 
@@ -39,15 +42,29 @@ HQ_SCALE = 1  # HQ fractal render matches canvas resolution (still much sharper 
               # the live preview, which is computed small and scaled up); a 2x
               # supersample was a multi-second stall on modest hardware for little gain.
 
-ENGINES = ["curve", "attractor", "fractal", "photo"]
-ENGINE_LABELS = {"curve": "Curves", "attractor": "Attractors", "fractal": "Fractals", "photo": "Photo"}
+ENGINES = ["curve", "attractor", "fractal", "photo", "identity"]
+ENGINE_LABELS = {
+    "curve": "Curves", "attractor": "Attractors", "fractal": "Fractals",
+    "photo": "Photo", "identity": "Identity",
+}
 
 PHOTO_LIVE_SIZE = (360, 260)
+IDENTITY_LIVE_SIZE = (360, 260)
 PHOTO_DEFAULT_TERMS = 150.0
+PHOTO_DEFAULT_REGIONS = 100.0
 PHOTO_PARAM_STEP = {"num_terms": 10.0}
 PHOTO_PARAM_RANGE = {"num_terms": (5.0, float(photo_formula.MAX_TERMS))}
+PHOTO_GATES_PARAM_STEP = {"num_terms": 5.0}
+PHOTO_GATES_PARAM_RANGE = {"num_terms": (3.0, float(photo_gates.MAX_TERMS))}
 
-CURVE_CUSTOM_DEFAULTS = {"x_expr": "cos(t) + 0.3*cos(5*t)", "y_expr": "sin(t) + 0.3*sin(5*t)"}
+CURVE_CUSTOM_DEFAULT_EQUATIONS = [
+    {"x_expr": "cos(t) + 0.3*cos(5*t)", "y_expr": "sin(t) + 0.3*sin(5*t)", "visible": True},
+]
+# Desmos's own default equation-color rotation (red, blue, green, purple, orange, teal, pink, gray).
+DESMOS_COLORS = [
+    (199, 68, 64), (45, 112, 179), (56, 140, 70), (96, 66, 166),
+    (250, 126, 25), (23, 155, 156), (233, 68, 151), (140, 140, 140),
+]
 ATTRACTOR_CUSTOM_DEFAULTS = {
     "x_expr": "sin(p1*y) + p3*cos(p1*x)",
     "y_expr": "sin(p2*x) + p4*cos(p2*y)",
@@ -58,13 +75,18 @@ ATTRACTOR_CUSTOM_RANGE = {"p1": (-3.0, 3.0), "p2": (-3.0, 3.0), "p3": (-3.0, 3.0
 FRACTAL_CUSTOM_DEFAULTS = {"z_expr": "z**2 + c"}
 
 HELP_TEXT = [
-    "1/2/3/4   switch engine (Curves/Attractors/Fractals/Photo)",
+    "1/2/3/4/5 switch engine (Curves/Attractors/Fractals/Photo/Identity)",
     "Tab/Shift+Tab   cycle preset (last = Custom)",
     ", / .     select parameter",
     "Left/Right    adjust param   (Up/Down = x10)",
     "R         randomize parameters",
-    "E         edit custom equation / photo path",
+    "E         edit custom equation / browse for a photo",
     "  (editing) Enter apply, Esc cancel, Tab next field",
+    "-- Curves/Custom: overlay multiple equations --",
+    "N         add a new equation to the overlay",
+    "Up/Down   select which equation is active",
+    "V         toggle selected equation's visibility",
+    "Delete    remove the selected equation",
     "C         cycle color palette",
     "Space     toggle animation",
     "S / X     save to gallery / export PNG",
@@ -111,14 +133,21 @@ class App:
             "curve": EngineState(curves.PRESET_ORDER + ["custom"]),
             "attractor": EngineState(attractors.PRESET_ORDER + ["custom"]),
             "fractal": EngineState(fractals.PRESET_ORDER + ["custom"]),
-            "photo": EngineState(["fit"]),
+            "photo": EngineState(["dct", "gates"]),
+            "identity": EngineState(identity_art.PRESET_ORDER),
         }
         self.custom_exprs = {
-            "curve": dict(CURVE_CUSTOM_DEFAULTS),
+            # Curves/Custom holds a *list* of simultaneously-overlaid equations
+            # (Desmos-style), not a single x/y pair - see cycle_curve_equation,
+            # add_curve_equation, delete_curve_equation.
+            "curve": {"equations": [dict(e) for e in CURVE_CUSTOM_DEFAULT_EQUATIONS], "selected": 0},
             "attractor": dict(ATTRACTOR_CUSTOM_DEFAULTS),
             "fractal": dict(FRACTAL_CUSTOM_DEFAULTS),
         }
-        self.photo_state = {"path": None, "channels": None, "src_hw": None}
+        self._editing_eq_index = None  # None = new equation on submit; int = editing that index
+        # "dct"/"gates" hold that method's fitted data (None until fitted), lazily
+        # populated per-method so switching methods only pays the fit cost once.
+        self.photo_state = {"path": None, "dct": None, "gates": None}
 
         self.palette_idx = 0
         self.anim_enabled = False
@@ -191,8 +220,16 @@ class App:
             return params, fractals.PARAM_ORDER_JULIA, fractals.PARAM_STEP, fractals.PARAM_RANGE, None
 
         if engine == "photo":
-            params = state.param_cache.setdefault("fit", {"num_terms": PHOTO_DEFAULT_TERMS})
+            if name == "gates":
+                params = state.param_cache.setdefault(name, {"num_terms": PHOTO_DEFAULT_REGIONS})
+                return params, ["num_terms"], PHOTO_GATES_PARAM_STEP, PHOTO_GATES_PARAM_RANGE, None
+            params = state.param_cache.setdefault(name, {"num_terms": PHOTO_DEFAULT_TERMS})
             return params, ["num_terms"], PHOTO_PARAM_STEP, PHOTO_PARAM_RANGE, None
+
+        if engine == "identity":
+            preset = identity_art.PRESETS[name]
+            params = state.param_cache.setdefault(name, dict(preset["params"]))
+            return params, preset["param_order"], preset["param_step"], preset["param_range"], None
 
         raise AssertionError(engine)
 
@@ -209,6 +246,8 @@ class App:
     def cycle_preset(self, direction):
         self.state.cycle_preset(direction)
         self.editing = False
+        if self.engine == "photo":
+            self.ensure_photo_fit()
         self.mark_dirty()
 
     def cycle_param(self, direction):
@@ -251,21 +290,64 @@ class App:
 
     # ------------------------------------------------------------- custom editing
 
+    def _browse_photo_dialog(self):
+        """Native file-picker for the Photo engine. Returns True if it
+        handled the request (picked a file, fitted it, or the user
+        cancelled) - False means it couldn't even open a dialog, and the
+        caller should fall back to manual path entry."""
+        if os.environ.get("SDL_VIDEODRIVER") == "dummy":
+            return False  # headless/test run (see tests/conftest.py) - never block on a real dialog
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+        except Exception:  # noqa: BLE001 - tkinter may simply not be installed
+            return False
+        try:
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            initial_dir = os.path.dirname(self.photo_state.get("path") or "") or os.path.expanduser("~")
+            path = filedialog.askopenfilename(
+                title="Choose a photo",
+                initialdir=initial_dir,
+                filetypes=[("Images", "*.png *.jpg *.jpeg *.bmp *.gif *.webp"), ("All files", "*.*")],
+            )
+            root.destroy()
+        except Exception:  # noqa: BLE001 - e.g. no window system tkinter can attach to
+            return False
+        if not path:
+            self.set_status("No file chosen")
+            return True
+        err = self.load_photo(path)
+        if err:
+            self.set_status(err, seconds=4)
+        else:
+            self.mark_dirty()
+            self.set_status(f"Fitted {os.path.basename(path)}")
+        return True
+
     def start_edit(self):
         engine = self.engine
         state = self.state
         if engine == "photo":
+            if self._browse_photo_dialog():
+                return
             box = TextInput("image path =", self.photo_state.get("path") or "", self.font)
             self.edit_fields = [("path", box)]
             self.edit_focus = 0
             box.start()
             self.editing = True
             return
+        if engine == "curve":
+            if not state.is_custom:
+                state.preset_idx = state.preset_list.index("custom")
+                state.selected_param = 0
+            self._edit_curve_equation(new=False)
+            return
         if not state.is_custom:
             state.preset_idx = state.preset_list.index("custom")
             state.selected_param = 0
         fields = {
-            "curve": [("x_expr", "x(t) ="), ("y_expr", "y(t) =")],
             "attractor": [("x_expr", "x' ="), ("y_expr", "y' =")],
             "fractal": [("z_expr", "z =")],
         }[engine]
@@ -284,18 +366,92 @@ class App:
             return ("x", "y", "p1", "p2", "p3", "p4")
         return ("z", "c")
 
+    # ------------------------------------------------------- curve equation list
+
+    def _edit_curve_equation(self, new):
+        eqs = self.custom_exprs["curve"]["equations"]
+        sel = self.custom_exprs["curve"]["selected"]
+        if new or not eqs:
+            initial_x, initial_y = "", ""
+            self._editing_eq_index = None
+        else:
+            initial_x, initial_y = eqs[sel]["x_expr"], eqs[sel]["y_expr"]
+            self._editing_eq_index = sel
+        box_x = TextInput("x(t) =", initial_x, self.font)
+        box_y = TextInput("y(t) =", initial_y, self.font)
+        self.edit_fields = [("x_expr", box_x), ("y_expr", box_y)]
+        self.edit_focus = 0
+        box_x.start()
+        self.editing = True
+
+    def add_curve_equation(self):
+        if self.engine != "curve":
+            return
+        state = self.state
+        if not state.is_custom:
+            state.preset_idx = state.preset_list.index("custom")
+            state.selected_param = 0
+        self._edit_curve_equation(new=True)
+
+    def cycle_curve_equation(self, direction):
+        eqs = self.custom_exprs["curve"]["equations"]
+        if not eqs:
+            return
+        sel = self.custom_exprs["curve"]["selected"]
+        self.custom_exprs["curve"]["selected"] = (sel + direction) % len(eqs)
+
+    def delete_curve_equation(self):
+        eqs = self.custom_exprs["curve"]["equations"]
+        if not eqs:
+            return
+        sel = self.custom_exprs["curve"]["selected"]
+        del eqs[sel]
+        self.custom_exprs["curve"]["selected"] = min(sel, max(len(eqs) - 1, 0))
+        self.mark_dirty()
+
+    def toggle_curve_equation_visibility(self):
+        eqs = self.custom_exprs["curve"]["equations"]
+        if not eqs:
+            return
+        sel = self.custom_exprs["curve"]["selected"]
+        eqs[sel]["visible"] = not eqs[sel].get("visible", True)
+        self.mark_dirty()
+
+    def _fit_photo_method(self, path, method):
+        if method == "gates":
+            arr = photo_gates.load_image(path)
+            return {"terms": photo_gates.fit_terms(arr)}
+        arr = photo_formula.load_image(path)
+        channels, src_hw = photo_formula.fit_terms(arr)
+        return {"channels": channels, "src_hw": src_hw}
+
     def load_photo(self, path, reset_terms=True):
-        """Fit `path` as a truncated cosine-series formula. Returns an error
-        string on failure, or None on success."""
+        """Fit `path` using the current Photo preset (dct or gates). Returns
+        an error string on failure, or None on success."""
+        method = self.states["photo"].preset_name
         try:
-            arr = photo_formula.load_image(path)
-            channels, src_hw = photo_formula.fit_terms(arr)
+            fitted = self._fit_photo_method(path, method)
         except Exception as exc:  # noqa: BLE001 - surfacing any load/decode error to the UI
             return f"couldn't load image: {exc}"
-        self.photo_state = {"path": path, "channels": channels, "src_hw": src_hw}
+        self.photo_state = {"path": path, "dct": None, "gates": None}
+        self.photo_state[method] = fitted
         if reset_terms:
-            self.states["photo"].param_cache["fit"] = {"num_terms": PHOTO_DEFAULT_TERMS}
+            default = PHOTO_DEFAULT_REGIONS if method == "gates" else PHOTO_DEFAULT_TERMS
+            self.states["photo"].param_cache[method] = {"num_terms": default}
         return None
+
+    def ensure_photo_fit(self):
+        """Lazily fit the current Photo preset's method if a photo is loaded
+        but this particular method hasn't been fit yet (e.g. just switched
+        from dct to gates on an already-loaded photo)."""
+        method = self.states["photo"].preset_name
+        path = self.photo_state.get("path")
+        if not path or self.photo_state.get(method) is not None:
+            return
+        try:
+            self.photo_state[method] = self._fit_photo_method(path, method)
+        except Exception as exc:  # noqa: BLE001 - surfacing any fit error to the UI
+            self.set_status(f"couldn't fit: {exc}", seconds=4)
 
     def submit_edit(self):
         engine = self.engine
@@ -309,6 +465,26 @@ class App:
             self.edit_fields[0][1].stop()
             self.mark_dirty()
             self.set_status(f"Fitted {os.path.basename(path)}")
+            return
+        if engine == "curve":
+            x_box, y_box = self.edit_fields[0][1], self.edit_fields[1][1]
+            err_x = safe_eval.check_expr(x_box.text, ("t", "T"))
+            err_y = safe_eval.check_expr(y_box.text, ("t", "T"))
+            x_box.error, y_box.error = err_x, err_y
+            if err_x or err_y:
+                return
+            eqs = self.custom_exprs["curve"]["equations"]
+            new_eq = {"x_expr": x_box.text, "y_expr": y_box.text, "visible": True}
+            if self._editing_eq_index is None:
+                eqs.append(new_eq)
+                self.custom_exprs["curve"]["selected"] = len(eqs) - 1
+            else:
+                eqs[self._editing_eq_index] = new_eq
+            self.editing = False
+            x_box.stop()
+            y_box.stop()
+            self.mark_dirty()
+            self.set_status("Equation applied")
             return
         ok = True
         for key, box in self.edit_fields:
@@ -357,11 +533,17 @@ class App:
 
         if engine == "curve":
             if name == "custom":
-                x_expr = self.custom_exprs["curve"]["x_expr"]
-                y_expr = self.custom_exprs["curve"]["y_expr"]
-                x, y = curves.render_curve(x_expr, y_expr, {}, (0.0, 2 * np.pi), T=T)
-            else:
-                x, y = curves.render_preset(name, params, T=T, animate=self.anim_enabled)
+                series = []
+                for eq in self.custom_exprs["curve"]["equations"]:
+                    if not eq.get("visible", True):
+                        continue
+                    try:
+                        x, y = curves.render_curve(eq["x_expr"], eq["y_expr"], {}, (0.0, 2 * np.pi), T=T)
+                    except safe_eval.UnsafeExpression:
+                        continue  # validated at submit time; stay defensive anyway
+                    series.append((x, y))
+                return {"kind": "curve_multi", "series": series}
+            x, y = curves.render_preset(name, params, T=T, animate=self.anim_enabled)
             return {"kind": "curve", "x": x, "y": y}
 
         if engine == "attractor":
@@ -388,18 +570,29 @@ class App:
             return {"kind": "field", "field": field}
 
         if engine == "photo":
-            if self.photo_state["channels"] is None:
+            data = self.photo_state.get(name)
+            if data is None:
                 return {"kind": "photo_empty"}
             w, h = PHOTO_LIVE_SIZE
             num_terms = int(params["num_terms"])
-            img = photo_formula.render(self.photo_state["channels"], self.photo_state["src_hw"], w, h, num_terms)
+            if name == "gates":
+                img = photo_gates.render(data["terms"], w, h, num_terms)
+            else:
+                img = photo_formula.render(data["channels"], data["src_hw"], w, h, num_terms)
+            return {"kind": "photo", "img": img}
+
+        if engine == "identity":
+            terms = identity_art.build_terms(name, params, T=T)
+            w, h = IDENTITY_LIVE_SIZE
+            xg, yg = np.meshgrid(np.linspace(0.0, 1.0, w), np.linspace(0.0, 1.0, h))
+            img = gates.render_blend(terms, xg, yg)
             return {"kind": "photo", "img": img}
 
         raise AssertionError(engine)
 
     def structural_animation_applies(self):
         _, _, _, _, animate_fn = self.current_param_config()
-        return animate_fn is not None or self.engine == "curve"
+        return animate_fn is not None or self.engine in ("curve", "identity")
 
     # -------------------------------------------------------------------- draw
 
@@ -410,6 +603,8 @@ class App:
 
         if raw["kind"] == "curve":
             self._draw_curve(surface, raw["x"], raw["y"], pal)
+        elif raw["kind"] == "curve_multi":
+            self._draw_curve_multi(surface, raw["series"])
         elif raw["kind"] == "points":
             self._draw_points(surface, raw["x"], raw["y"], pal)
         elif raw["kind"] == "field":
@@ -421,16 +616,24 @@ class App:
             surface.blit(msg, (surface.get_width() // 2 - msg.get_width() // 2, surface.get_height() // 2))
         return surface
 
-    def _fit_to_canvas(self, x, y, pad=0.08):
+    def _compute_fit(self, x, y, pad=0.08):
         w, h = CANVAS_RECT.size
         xmin, xmax = np.min(x), np.max(x)
         ymin, ymax = np.min(y), np.max(y)
         span = max(xmax - xmin, ymax - ymin, 1e-6)
         cx, cy = (xmin + xmax) / 2, (ymin + ymax) / 2
         scale = (min(w, h) * (1 - 2 * pad)) / span
+        return cx, cy, scale
+
+    def _apply_fit(self, x, y, cx, cy, scale):
+        w, h = CANVAS_RECT.size
         sx = w / 2 + (x - cx) * scale
         sy = h / 2 - (y - cy) * scale
         return sx, sy
+
+    def _fit_to_canvas(self, x, y, pad=0.08):
+        cx, cy, scale = self._compute_fit(x, y, pad)
+        return self._apply_fit(x, y, cx, cy, scale)
 
     def _draw_curve(self, surface, x, y, pal):
         sx, sy = self._fit_to_canvas(x, y)
@@ -442,6 +645,21 @@ class App:
             frac = start / n
             color = tuple(int(c) for c in palette.apply_palette(pal, np.array([frac]), self.phase)[0])
             pts = list(zip(sx[start:end], sy[start:end]))
+            if len(pts) >= 2:
+                pygame.draw.lines(surface, color, False, pts, 2)
+
+    def _draw_curve_multi(self, surface, series):
+        if not series:
+            msg = self.font.render("No equations yet -- press N to add one", True, (150, 150, 170))
+            surface.blit(msg, (surface.get_width() // 2 - msg.get_width() // 2, surface.get_height() // 2))
+            return
+        all_x = np.concatenate([s[0] for s in series])
+        all_y = np.concatenate([s[1] for s in series])
+        cx, cy, scale = self._compute_fit(all_x, all_y)
+        for i, (x, y) in enumerate(series):
+            sx, sy = self._apply_fit(x, y, cx, cy, scale)
+            color = DESMOS_COLORS[i % len(DESMOS_COLORS)]
+            pts = list(zip(sx, sy))
             if len(pts) >= 2:
                 pygame.draw.lines(surface, color, False, pts, 2)
 
@@ -489,7 +707,10 @@ class App:
             raw = self.compute_raw()
             surface = pygame.Surface((w, h))
             surface.fill((8, 8, 14))
-            self._draw_curve(surface, raw["x"], raw["y"], pal)
+            if raw["kind"] == "curve_multi":
+                self._draw_curve_multi(surface, raw["series"])
+            else:
+                self._draw_curve(surface, raw["x"], raw["y"], pal)
             return surface
 
         if engine == "attractor":
@@ -510,11 +731,23 @@ class App:
         if engine == "photo":
             surface = pygame.Surface((w, h))
             surface.fill((8, 8, 14))
-            if self.photo_state["channels"] is not None:
+            data = self.photo_state.get(name)
+            if data is not None:
                 num_terms = int(params["num_terms"])
-                img = photo_formula.render(self.photo_state["channels"], self.photo_state["src_hw"],
-                                            w, h, num_terms)
+                if name == "gates":
+                    img = photo_gates.render(data["terms"], w, h, num_terms)
+                else:
+                    img = photo_formula.render(data["channels"], data["src_hw"], w, h, num_terms)
                 self._draw_photo(surface, img)
+            return surface
+
+        if engine == "identity":
+            surface = pygame.Surface((w, h))
+            surface.fill((8, 8, 14))
+            terms = identity_art.build_terms(name, params, T=self._effective_T())
+            xg, yg = np.meshgrid(np.linspace(0.0, 1.0, w), np.linspace(0.0, 1.0, h))
+            img = gates.render_blend(terms, xg, yg)
+            self._draw_photo(surface, img)
             return surface
 
         hw, hh = w * HQ_SCALE, h * HQ_SCALE
@@ -555,37 +788,61 @@ class App:
         params, order, _, _, _ = self.current_param_config()
         pal = palette.PALETTE_NAMES[self.palette_idx]
 
+        is_curve_custom = self.engine == "curve" and name == "custom"
         if self.engine == "photo":
             path = self.photo_state.get("path")
-            header = f"[Photo]  {os.path.basename(path) if path else '(no image loaded -- press E)'}"
+            method = "DCT (cosine series)" if name == "dct" else "Gates (region fit)"
+            img_label = os.path.basename(path) if path else "(no image loaded -- press E)"
+            header = f"[Photo: {method}]  {img_label}   (Tab: switch method)"
+        elif self.engine == "identity":
+            header = f"[Identity]  preset: {name}"
+        elif is_curve_custom:
+            n = len(self.custom_exprs["curve"]["equations"])
+            header = f"[Curves: Custom]  {n} eqn(s)"
         else:
             header = f"[{ENGINE_LABELS[self.engine]}]  preset: {name}   palette: {pal}"
         lines = [header + f"   {'ANIM' if self.anim_enabled else ''}"]
-        for i, pname in enumerate(order):
-            marker = ">" if i == self.state.selected_param else " "
-            value = f"{int(params[pname])}" if pname == "num_terms" else f"{params[pname]:.4f}"
-            lines.append(f" {marker} {pname} = {value}")
-        if not order:
-            lines.append("  (no sliders in custom mode -- press E to edit the formula)")
+        swatch_lines = {}  # line index -> RGB color to draw a small swatch next to
+        if is_curve_custom:
+            eqs = self.custom_exprs["curve"]["equations"]
+            sel = self.custom_exprs["curve"]["selected"]
+            if not eqs:
+                lines.append("  (no equations yet -- press N to add one)")
+            for i, eq in enumerate(eqs):
+                marker = ">" if i == sel else " "
+                vis = "" if eq.get("visible", True) else "  (hidden)"
+                lines.append(f" {marker} x={eq['x_expr']}  y={eq['y_expr']}{vis}")
+                swatch_lines[len(lines) - 1] = DESMOS_COLORS[i % len(DESMOS_COLORS)]
+        else:
+            for i, pname in enumerate(order):
+                marker = ">" if i == self.state.selected_param else " "
+                value = f"{int(params[pname])}" if pname == "num_terms" else f"{params[pname]:.4f}"
+                lines.append(f" {marker} {pname} = {value}")
+            if not order:
+                lines.append("  (no sliders in custom mode -- press E to edit the formula)")
 
+        text_indent = 22 if swatch_lines else 10
         panel_h = 22 + 18 * len(lines)
-        panel_w = max(360, 12 + max(self.font.size(line)[0] for line in lines))
+        panel_w = max(360, text_indent + 2 + max(self.font.size(line)[0] for line in lines))
         panel = pygame.Surface((panel_w, panel_h), pygame.SRCALPHA)
         panel.fill((10, 10, 18, 190))
         for i, text in enumerate(lines):
             color = (255, 220, 140) if i == 0 else (220, 220, 230)
             surf = self.font.render(text, True, color)
-            panel.blit(surf, (10, 8 + 18 * i))
+            panel.blit(surf, (text_indent, 8 + 18 * i))
+            if i in swatch_lines:
+                pygame.draw.rect(panel, swatch_lines[i], pygame.Rect(8, 10 + 18 * i, 10, 10))
         self.screen.blit(panel, (10, 10))
 
         if self.show_help:
+            help_w = max(520, 20 + max(self.font.size(line)[0] for line in HELP_TEXT))
             help_h = 20 + 18 * len(HELP_TEXT)
-            help_panel = pygame.Surface((520, help_h), pygame.SRCALPHA)
+            help_panel = pygame.Surface((help_w, help_h), pygame.SRCALPHA)
             help_panel.fill((10, 10, 18, 190))
             for i, text in enumerate(HELP_TEXT):
                 surf = self.font.render(text, True, (200, 220, 255))
                 help_panel.blit(surf, (10, 8 + 18 * i))
-            self.screen.blit(help_panel, (WINDOW_SIZE[0] - 530, 10))
+            self.screen.blit(help_panel, (WINDOW_SIZE[0] - help_w - 10, 10))
 
         if self.status_msg and time.time() < self.status_until:
             surf = self.font_bold.render(self.status_msg, True, (140, 255, 160))
@@ -701,6 +958,8 @@ class App:
             self.switch_engine(2)
         elif key == pygame.K_4:
             self.switch_engine(3)
+        elif key == pygame.K_5:
+            self.switch_engine(4)
         elif key == pygame.K_TAB:
             self.cycle_preset(-1 if mods & pygame.KMOD_SHIFT else 1)
         elif key == pygame.K_COMMA:
@@ -712,13 +971,27 @@ class App:
         elif key == pygame.K_RIGHT:
             self.adjust_param(1, big=bool(mods & pygame.KMOD_SHIFT))
         elif key == pygame.K_UP:
-            self.adjust_param(1, big=True)
+            if self._curve_custom_has_equations():
+                self.cycle_curve_equation(-1)
+            else:
+                self.adjust_param(1, big=True)
         elif key == pygame.K_DOWN:
-            self.adjust_param(-1, big=True)
+            if self._curve_custom_has_equations():
+                self.cycle_curve_equation(1)
+            else:
+                self.adjust_param(-1, big=True)
         elif key == pygame.K_r:
             self.randomize()
         elif key == pygame.K_e:
             self.start_edit()
+        elif key == pygame.K_n:
+            self.add_curve_equation()
+        elif key == pygame.K_v:
+            if self._curve_custom_has_equations():
+                self.toggle_curve_equation_visibility()
+        elif key == pygame.K_DELETE:
+            if self._curve_custom_has_equations():
+                self.delete_curve_equation()
         elif key == pygame.K_c:
             self.cycle_palette(1)
         elif key == pygame.K_SPACE:
@@ -734,11 +1007,26 @@ class App:
         elif key in (pygame.K_q, pygame.K_ESCAPE):
             self.running = False
 
+    def _curve_custom_has_equations(self):
+        return (self.engine == "curve" and self.state.is_custom
+                and bool(self.custom_exprs["curve"]["equations"]))
+
     def _write_photo_formula(self, png_path):
-        if self.engine != "photo" or self.photo_state["channels"] is None:
+        name = self.state.preset_name
+        if self.engine == "photo":
+            data = self.photo_state.get(name)
+            if data is None:
+                return
+            params, _, _, _, _ = self.current_param_config()
+            if name == "gates":
+                text = photo_gates.formula_text(data["terms"], int(params["num_terms"]))
+            else:
+                text = photo_formula.formula_text(data["channels"], int(params["num_terms"]))
+        elif self.engine == "identity":
+            params, _, _, _, _ = self.current_param_config()
+            text = identity_art.formula_text(name, params)
+        else:
             return
-        params, _, _, _, _ = self.current_param_config()
-        text = photo_formula.formula_text(self.photo_state["channels"], int(params["num_terms"]))
         with open(os.path.splitext(png_path)[0] + ".formula.txt", "w") as f:
             f.write(text)
 

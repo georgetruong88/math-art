@@ -15,19 +15,21 @@ class TextInput:
     def start(self):
         self.active = True
         self.cursor = len(self.text)
-        pygame.key.start_text_input()
 
     def stop(self):
         self.active = False
-        pygame.key.stop_text_input()
 
     def handle_event(self, event):
-        """Returns 'submit', 'cancel', or None."""
+        """Returns 'submit', 'cancel', or None.
+
+        Characters come from KEYDOWN's event.unicode rather than the
+        TEXTINPUT event: TEXTINPUT is fed by SDL's input-method channel,
+        which this app deliberately disables process-wide (XMODIFIERS=@im=none
+        in main.py) so an active ibus engine can't swallow single-key
+        shortcuts - but that also silences TEXTINPUT, so relying on it here
+        would leave this box permanently unable to receive characters.
+        """
         if not self.active:
-            return None
-        if event.type == pygame.TEXTINPUT:
-            self.text = self.text[: self.cursor] + event.text + self.text[self.cursor :]
-            self.cursor += len(event.text)
             return None
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_RETURN or event.key == pygame.K_KP_ENTER:
@@ -47,6 +49,9 @@ class TextInput:
                 self.cursor = 0
             elif event.key == pygame.K_END:
                 self.cursor = len(self.text)
+            elif event.unicode and event.unicode.isprintable():
+                self.text = self.text[: self.cursor] + event.unicode + self.text[self.cursor :]
+                self.cursor += 1
         return None
 
     def draw(self, surface, pos, width=520, color=(230, 230, 230), bg=(30, 30, 40)):
